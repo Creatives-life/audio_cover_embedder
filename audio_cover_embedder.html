@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Audio Cover Embedder (Web)</title>
+  <style>
+    :root{font-family:Inter, 'Segoe UI', Roboto, Arial;--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#9aa7b2}
+    body{margin:0;min-height:100vh;background:linear-gradient(180deg,#071025 0%,#071827 100%);color:#e6eef3;display:flex;align-items:center;justify-content:center;padding:24px}
+    .card{width:100%;max-width:760px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:12px;padding:22px;box-shadow:0 10px 30px rgba(2,6,23,0.7)}
+    h1{margin:0 0 8px;font-size:20px}
+    p.lead{margin:0 0 18px;color:var(--muted)}
+    .row{display:flex;gap:12px;align-items:center}
+    .col{flex:1}
+    label{display:block;font-size:13px;margin-bottom:6px;color:var(--muted)}
+    input[type=file]{display:block}
+    input[type=text]{width:100%;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    button{background:var(--accent);border:none;padding:10px 14px;border-radius:8px;color:#042027;font-weight:600;cursor:pointer}
+    button.secondary{background:transparent;color:var(--muted);border:1px solid rgba(255,255,255,0.04)}
+    .meta{margin-top:12px;color:var(--muted);font-size:13px}
+    progress{width:100%;height:12px;border-radius:6px}
+    .output{margin-top:14px;display:flex;gap:10px;align-items:center}
+    .note{font-size:13px;color:#9aa7b2;margin-top:10px}
+    .footer{margin-top:18px;font-size:13px;color:var(--muted)}
+    .kbd{display:inline-block;padding:2px 6px;border-radius:6px;background:#071827;color:var(--muted);font-family:monospace;font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Audio Cover Embedder — Web</h1>
+    <p class="lead">Select an MP3 audio and a cover image (jpg/png). This page runs FFmpeg compiled to WebAssembly in your browser and creates a downloadable MP3 with the embedded cover.</p>
+
+    <div class="row" style="margin-bottom:12px">
+      <div class="col">
+        <label for="audio">Audio (MP3)</label>
+        <input id="audio" type="file" accept="audio/mpeg" />
+        <div id="audioName" class="meta"></div>
+      </div>
+      <div style="width:12px"></div>
+      <div class="col">
+        <label for="image">Cover Image (jpg/png)</label>
+        <input id="image" type="file" accept="image/*" />
+        <div id="imageName" class="meta"></div>
+      </div>
+    </div>
+
+    <label for="outname">Output filename</label>
+    <input id="outname" type="text" value="output-with-cover.mp3" />
+
+    <div class="row" style="margin-top:14px">
+      <button id="startBtn">Embed Cover</button>
+      <button id="resetBtn" class="secondary">Reset</button>
+    </div>
+
+    <div class="output">
+      <progress id="prog" value="0" max="1" style="display:none"></progress>
+      <div id="status" class="meta"></div>
+      <a id="downloadLink" style="display:none" download>Download result</a>
+    </div>
+
+    <p class="note">This runs entirely in your browser — files are not uploaded anywhere. First-time startup may take a few seconds to fetch the WebAssembly FFmpeg binary.</p>
+    <div class="footer">To publish on GitHub: add this single <span class="kbd">audio_cover_embedder.html</span> file to a repository and enable GitHub Pages (or serve from the repository's raw file).</div>
+  </div>
+
+  <!-- ffmpeg.wasm via CDN -->
+  <script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.8/dist/ffmpeg.min.js"></script>
+  <script>
+    const { createFFmpeg, fetchFile } = FFmpeg;
+    const ffmpeg = createFFmpeg({ log: true });
+
+    const audioInput = document.getElementById('audio');
+    const imageInput = document.getElementById('image');
+    const outnameInput = document.getElementById('outname');
+    const startBtn = document.getElementById('startBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const prog = document.getElementById('prog');
+    const status = document.getElementById('status');
+    const downloadLink = document.getElementById('downloadLink');
+    const audioName = document.getElementById('audioName');
+    const imageName = document.getElementById('imageName');
+
+    let ready = false;
+
+    async function ensureFFmpegLoaded(){
+      if(!ffmpeg.isLoaded()){
+        status.textContent = 'Loading FFmpeg (wasm)...';
+        prog.style.display = 'block';
+        prog.value = 0.2;
+        await ffmpeg.load();
+        prog.value = 0.6;
+        status.textContent = 'FFmpeg loaded';
+        prog.style.display = 'none';
+      }
+      ready = true;
+    }
+
+    audioInput.addEventListener('change', ()=>{
+      audioName.textContent = audioInput.files.length ? audioInput.files[0].name : '';
+    });
+    imageInput.addEventListener('change', ()=>{
+      imageName.textContent = imageInput.files.length ? imageInput.files[0].name : '';
+    });
+
+    resetBtn.addEventListener('click', ()=>{
+      audioInput.value = '';
+      imageInput.value = '';
+      outnameInput.value = 'output-with-cover.mp3';
+      audioName.textContent='';
+      imageName.textContent='';
+      status.textContent = '';
+      downloadLink.style.display='none';
+    });
+
+    startBtn.addEventListener('click', async ()=>{
+      const audioFile = audioInput.files[0];
+      const imageFile = imageInput.files[0];
+      const outName = outnameInput.value.trim() || 'output-with-cover.mp3';
+
+      if(!audioFile || !imageFile){
+        alert('Please select both an MP3 audio file and a cover image');
+        return;
+      }
+
+      startBtn.disabled = true;
+      status.textContent = 'Preparing...';
+      downloadLink.style.display = 'none';
+
+      try{
+        await ensureFFmpegLoaded();
+
+        // Write files into ffmpeg FS
+        status.textContent = 'Writing files into virtual FS...';
+        const audioNameFS = 'input.mp3';
+        const imageNameFS = 'cover' + (imageFile.name.match(/\.(jpg|jpeg|png|gif)$/i) ? imageFile.name.match(/\.(jpg|jpeg|png|gif)$/i)[0] : '.jpg');
+
+        ffmpeg.FS('writeFile', audioNameFS, await fetchFile(audioFile));
+        ffmpeg.FS('writeFile', 'cover.jpg', await fetchFile(imageFile));
+
+        status.textContent = 'Running FFmpeg — embedding cover (this may take a few seconds)...';
+        prog.style.display = 'block';
+        prog.value = 0.1;
+
+        // Run ffmpeg command similar to the desktop version
+        // -map 0 -map 1 keeps original audio streams and adds the image as a video stream (cover)
+        await ffmpeg.run(
+          '-i', audioNameFS,
+          '-i', 'cover.jpg',
+          '-map', '0',
+          '-map', '1',
+          '-c', 'copy',
+          '-id3v2_version', '3',
+          '-metadata:s:v', 'comment=Cover (front)',
+          'output.mp3'
+        );
+
+        prog.value = 0.9;
+        status.textContent = 'Finishing...';
+
+        const data = ffmpeg.FS('readFile', 'output.mp3');
+        const blob = new Blob([data.buffer], { type: 'audio/mpeg' });
+        const url = URL.createObjectURL(blob);
+
+        downloadLink.href = url;
+        downloadLink.download = outName;
+        downloadLink.textContent = 'Download ' + outName;
+        downloadLink.style.display = 'inline-block';
+
+        status.textContent = 'Done — click the download link below.';
+        prog.value = 1;
+
+      }catch(err){
+        console.error(err);
+        alert('Processing failed: ' + (err && err.message ? err.message : err));
+        status.textContent = 'Error — see console for details.';
+      }finally{
+        startBtn.disabled = false;
+        prog.style.display = 'none';
+      }
+    });
+  </script>
+</body>
+</html>
